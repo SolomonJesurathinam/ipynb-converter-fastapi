@@ -6,7 +6,7 @@ on:
   pull_request:
 
 jobs:
-  test:
+  test-and-smoke:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -14,7 +14,19 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install dependencies
-        run: |
-          pip install -r requirements.txt pytest httpx
-      - name: Run API tests
+        run: pip install -r requirements.txt pytest httpx
+      - name: Run full API unit & endpoint tests
         run: python -m pytest -v
+      - name: Live Uvicorn HTTP Smoke Test (/health, /playground, /inspect, /convert/batch)
+        run: |
+          python -c "import nbformat; nb=nbformat.v4.new_notebook(cells=[nbformat.v4.new_markdown_cell('# Smoke'), nbformat.v4.new_code_cell('print(1+1)')]); nbformat.write(nb, '/tmp/smoke.ipynb')"
+          uvicorn app:app --host 127.0.0.1 --port 8765 &
+          SERVER_PID=$!
+          sleep 2
+          curl -fsS http://127.0.0.1:8765/health | grep -q '"status":"healthy"'
+          curl -fsS http://127.0.0.1:8765/playground | grep -q 'Playground'
+          curl -fsS -F "file=@/tmp/smoke.ipynb" http://127.0.0.1:8765/inspect | grep -q '"total_cells":2'
+          curl -fsS -F "file=@/tmp/smoke.ipynb" "http://127.0.0.1:8765/convert?template=basic" | grep -q 'Smoke'
+          curl -fsS -F "files=@/tmp/smoke.ipynb" "http://127.0.0.1:8765/convert/batch?output_format=markdown" -o /tmp/out.zip
+          python -c "import zipfile; z=zipfile.ZipFile('/tmp/out.zip'); assert 'smoke.md' in z.namelist() and 'manifest.json' in z.namelist(); print('LIVE ZIP SMOKE PASS:', z.namelist())"
+          kill $SERVER_PID || true
